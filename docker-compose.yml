@@ -1,0 +1,38 @@
+services:
+  n8n:
+    image: n8nio/n8n:1.88.0
+    container_name: lendloop-n8n
+    restart: unless-stopped
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    env_file:
+      - path: .env.local
+        required: false
+    environment:
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=${N8N_PROTOCOL:-http}
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-UTC}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY in .env.local}
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - N8N_PERSONALIZATION_ENABLED=false
+      # Allow Node built-in `crypto` inside Code nodes for HMAC-SHA256 + timingSafeEqual
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto
+      # Allow controlled access to explicit env vars (LENDLOOP_HMAC_SECRET, CONVEX_SITE_URL)
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - CONVEX_SITE_URL=${CONVEX_SITE_URL:?Set CONVEX_SITE_URL in .env.local}
+      - LENDLOOP_HMAC_SECRET=${LENDLOOP_HMAC_SECRET:?Set LENDLOOP_HMAC_SECRET in .env.local}
+      - NOTIFICATION_WEBHOOK_URL=${NOTIFICATION_WEBHOOK_URL:-}
+      - OPS_ALERT_WEBHOOK_URL=${OPS_ALERT_WEBHOOK_URL:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  n8n_data:

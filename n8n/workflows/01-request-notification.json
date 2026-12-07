@@ -1,0 +1,199 @@
+{
+  "name": "LendLoop — 01 Request Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "node-webhook-trigger",
+      "name": "Webhook: Loan Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 300],
+      "webhookId": "lendloop-request-events"
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst secret = $env.LENDLOOP_HMAC_SECRET;\nif (!secret) {\n  throw new Error('LENDLOOP_HMAC_SECRET is not configured in n8n environment');\n}\n\nconst item = $input.first();\nconst headers = Object.fromEntries(\n  Object.entries(item.json.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)])\n);\n\nconst signature = (headers['x-lendloop-signature'] || '').trim();\nconst timestamp = (headers['x-lendloop-timestamp'] || '').trim();\nconst rawBody = item.binary?.data\n  ? Buffer.from(item.binary.data.data, 'base64').toString('utf8')\n  : (typeof item.json.rawBody === 'string' ? item.json.rawBody : JSON.stringify(item.json.body || {}));\n\nconst parsedTs = Number(timestamp);\nconst nowSec = Math.floor(Date.now() / 1000);\n\nif (!signature || !timestamp || !Number.isInteger(parsedTs)) {\n  return [{ json: { authorized: false, reason: 'MISSING_OR_INVALID_HEADERS' } }];\n}\n\nif (Math.abs(nowSec - parsedTs) > 300) {\n  return [{ json: { authorized: false, reason: 'TIMESTAMP_EXPIRED' } }];\n}\n\nif (!/^[0-9a-f]{64}$/i.test(signature)) {\n  return [{ json: { authorized: false, reason: 'INVALID_SIGNATURE_FORMAT' } }];\n}\n\nconst expected = crypto\n  .createHmac('sha256', secret)\n  .update(`${parsedTs}.${rawBody}`)\n  .digest('hex');\n\nconst valid = crypto.timingSafeEqual(\n  Buffer.from(signature, 'hex'),\n  Buffer.from(expected, 'hex')\n);\n\nif (!valid) {\n  return [{ json: { authorized: false, reason: 'SIGNATURE_MISMATCH' } }];\n}\n\nconst payload = typeof item.json.body === 'object' && item.json.body !== null\n  ? item.json.body\n  : JSON.parse(rawBody);\n\nreturn [{\n  json: {\n    authorized: true,\n    eventId: payload.eventId,\n    loanId: payload.loanId,\n    eventType: payload.eventType,\n    status: payload.status,\n    toolName: payload.toolName,\n    startDate: payload.startDate,\n    endDate: payload.endDate,\n    recipientRole: payload.recipientRole,\n    recipientName: payload.recipientName,\n    recipientEmail: payload.recipientEmail,\n    counterpartyName: payload.counterpartyName\n  }\n}];"
+      },
+      "id": "node-verify-hmac",
+      "name": "Verify HMAC & Replay Window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.authorized }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "node-if-authorized",
+      "name": "Is Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'Unauthorized', reason: $json.reason }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "node-respond-401",
+      "name": "Respond 401 Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 460]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst d = $input.first().json;\n\nconst messages = {\n  request_created: `Hi ${d.recipientName}, ${d.counterpartyName} requested to borrow \"${d.toolName}\" (${d.startDate} to ${d.endDate}).`,\n  request_approved: `Hi ${d.recipientName}, ${d.counterpartyName} approved your borrow request for \"${d.toolName}\" (${d.startDate} to ${d.endDate}).`,\n  request_declined: `Hi ${d.recipientName}, ${d.counterpartyName} declined your borrow request for \"${d.toolName}\".`,\n  loan_returned: `Hi ${d.recipientName}, \"${d.toolName}\" has been marked as returned. Thanks for sharing on LendLoop.`\n};\n\nconst notificationText = messages[d.eventType] || `LendLoop update for \"${d.toolName}\": status is now ${d.status}.`;\nconst channel = $env.NOTIFICATION_WEBHOOK_URL ? 'webhook' : 'mock_log';\n\n// Structured mock delivery log (minimal fields only — no secrets or full user records)\nconsole.log(JSON.stringify({\n  level: 'info',\n  service: 'lendloop-n8n',\n  workflow: '01-request-notification',\n  channel,\n  eventId: d.eventId,\n  loanId: d.loanId,\n  recipientRole: d.recipientRole,\n  recipientEmail: d.recipientEmail,\n  message: notificationText\n}));\n\n// Prepare HMAC-signed idempotent write-back to Convex\nconst callbackPayload = {\n  idempotencyKey: `notify:${d.eventId}`,\n  loanId: d.loanId,\n  eventType: 'request_notification_sent',\n  channel,\n  status: 'sent',\n  summary: `${d.eventType.replace(/_/g, ' ')} notification sent to ${d.recipientRole}`,\n  workflowExecutionId: String($execution.id || 'manual')\n};\n\nconst rawBody = JSON.stringify(callbackPayload);\nconst timestamp = String(Math.floor(Date.now() / 1000));\nconst signature = crypto\n  .createHmac('sha256', $env.LENDLOOP_HMAC_SECRET)\n  .update(`${timestamp}.${rawBody}`)\n  .digest('hex');\n\nreturn [{\n  json: {\n    notificationText,\n    recipientEmail: d.recipientEmail,\n    channel,\n    hasExternalWebhook: Boolean($env.NOTIFICATION_WEBHOOK_URL),\n    callbackUrl: `${$env.CONVEX_SITE_URL}/api/n8n/automation-events`,\n    callbackBody: rawBody,\n    callbackTimestamp: timestamp,\n    callbackSignature: signature\n  }\n}];"
+      },
+      "id": "node-dispatch-and-sign",
+      "name": "Build Notification & Sign Write-Back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.callbackUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.callbackTimestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.callbackSignature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "string",
+        "body": "={{ $json.callbackBody }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "node-convex-callback",
+      "name": "Write Activity Back to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 220],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, recorded: $json }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "node-respond-200",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1420, 220]
+    }
+  ],
+  "connections": {
+    "Webhook: Loan Event": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC & Replay Window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify HMAC & Replay Window": {
+      "main": [
+        [
+          {
+            "node": "Is Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Build Notification & Sign Write-Back",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401 Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Notification & Sign Write-Back": {
+      "main": [
+        [
+          {
+            "node": "Write Activity Back to Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Activity Back to Convex": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "errorWorkflow": "LendLoop — 03 Error Handler"
+  },
+  "versionId": "1.0.0",
+  "meta": {
+    "notes": "Secrets live strictly in n8n environment variables (LENDLOOP_HMAC_SECRET, CONVEX_SITE_URL). Zero hardcoded credentials."
+  }
+}
