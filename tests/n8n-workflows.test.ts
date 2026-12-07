@@ -32,7 +32,13 @@ describe("Exported n8n workflows integrity & secret hygiene", () => {
       const raw = fs.readFileSync(path.join(WORKFLOWS_DIR, file), "utf-8");
       const parsed = JSON.parse(raw) as {
         name?: string;
-        nodes?: Array<{ name: string; type: string; retryOnFail?: boolean }>;
+        nodes?: Array<{
+          name: string;
+          type: string;
+          typeVersion?: number;
+          retryOnFail?: boolean;
+          parameters?: Record<string, unknown>;
+        }>;
         connections?: Record<string, unknown>;
         settings?: Record<string, unknown>;
       };
@@ -46,6 +52,18 @@ describe("Exported n8n workflows integrity & secret hygiene", () => {
         expect(raw).not.toMatch(pattern);
       }
 
+      // Verify n8n IF v2 nodes use the v2 conditions.conditions array schema (not legacy v1 boolean array)
+      const ifNodes = (parsed.nodes ?? []).filter(
+        (node) => node.type === "n8n-nodes-base.if" && node.typeVersion === 2
+      );
+      for (const ifNode of ifNodes) {
+        const condObj = ifNode.parameters?.conditions as
+          | { conditions?: unknown[]; boolean?: unknown }
+          | undefined;
+        expect(Array.isArray(condObj?.conditions)).toBe(true);
+        expect(condObj?.boolean).toBeUndefined();
+      }
+
       if (file !== "03-error-handler.json") {
         // Operational workflows must reference env vars for HMAC and configure an error workflow
         expect(raw).toContain("LENDLOOP_HMAC_SECRET");
@@ -54,7 +72,7 @@ describe("Exported n8n workflows integrity & secret hygiene", () => {
         const httpNodes = (parsed.nodes ?? []).filter(
           (node) => node.type === "n8n-nodes-base.httpRequest"
         );
-        expect(httpNodes.length).toBeGreaterThan(0);
+        expect(httpNodes.length).toBeGreaterThanOrEqual(2);
         for (const httpNode of httpNodes) {
           expect(httpNode.retryOnFail).toBe(true);
         }

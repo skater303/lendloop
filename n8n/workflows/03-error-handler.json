@@ -11,7 +11,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const err = $input.first().json;\n\n// Sanitize alert record so no headers, tokens, or user emails leak into ops logs\nconst alert = {\n  level: 'error',\n  service: 'lendloop-n8n',\n  timestamp: new Date().toISOString(),\n  failedWorkflow: err.workflow?.name || 'unknown',\n  executionId: err.execution?.id || 'unknown',\n  failedNode: err.execution?.lastNodeExecuted || 'unknown',\n  errorMessage: String(err.execution?.error?.message || 'Unhandled n8n workflow error').slice(0, 300),\n  retryUrl: err.execution?.url || null\n};\n\nconsole.error(JSON.stringify(alert));\n\nreturn [{\n  json: {\n    alert,\n    hasOpsWebhook: Boolean($env.OPS_ALERT_WEBHOOK_URL),\n    opsWebhookUrl: $env.OPS_ALERT_WEBHOOK_URL || ''\n  }\n}];"
+        "jsCode": "const err = $input.first().json;\n\n// Sanitize alert record so no headers, tokens, or user emails leak into ops logs\nconst alert = {\n  level: 'error',\n  service: 'lendloop-n8n',\n  timestamp: new Date().toISOString(),\n  failedWorkflow: err.workflow?.name || 'unknown',\n  executionId: err.execution?.id || 'unknown',\n  failedNode: err.execution?.lastNodeExecuted || 'unknown',\n  errorMessage: String(err.execution?.error?.message || 'Unhandled n8n workflow error').slice(0, 300),\n  retryUrl: err.execution?.url || null\n};\n\nconsole.error(JSON.stringify(alert));\n\nreturn [{\n  json: {\n    alert,\n    hasOpsWebhook: Boolean(($env.OPS_ALERT_WEBHOOK_URL || '').trim()),\n    opsWebhookUrl: ($env.OPS_ALERT_WEBHOOK_URL || '').trim()\n  }\n}];"
       },
       "id": "node-sanitize-error",
       "name": "Sanitize & Log Structured Error",
@@ -22,13 +22,27 @@
     {
       "parameters": {
         "conditions": {
-          "boolean": [
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
             {
-              "value1": "={{ $json.hasOpsWebhook }}",
-              "value2": true
+              "id": "cond-ops-webhook",
+              "leftValue": "={{ $json.hasOpsWebhook }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
-          ]
-        }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
       },
       "id": "node-if-ops-webhook",
       "name": "Ops Alert Webhook Configured?",
@@ -99,7 +113,7 @@
     "saveDataErrorExecution": "all",
     "saveDataSuccessExecution": "all"
   },
-  "versionId": "1.0.0",
+  "versionId": "1.0.1",
   "meta": {
     "notes": "Central error workflow linked from workflows 01 and 02 so failed executions are always surfaced and sanitized."
   }

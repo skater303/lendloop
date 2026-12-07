@@ -16,7 +16,7 @@
       "name": "Daily 09:00 UTC Schedule",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [180, 300]
+      "position": [160, 300]
     },
     {
       "parameters": {
@@ -26,7 +26,7 @@
       "name": "Sign Overdue Loans Request",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [420, 300]
+      "position": [380, 300]
     },
     {
       "parameters": {
@@ -53,25 +53,76 @@
       "name": "Fetch Overdue Loans from Convex",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [660, 300],
+      "position": [600, 300],
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000
     },
     {
       "parameters": {
-        "jsCode": "const crypto = require('crypto');\nconst response = $input.first().json;\nconst loans = Array.isArray(response.loans) ? response.loans : [];\n\nif (loans.length === 0) {\n  return [];\n}\n\nconst secret = $env.LENDLOOP_HMAC_SECRET;\nconst siteUrl = $env.CONVEX_SITE_URL;\nconst channel = $env.NOTIFICATION_WEBHOOK_URL ? 'webhook' : 'mock_log';\n\nreturn loans.map((loan) => {\n  const reminderText = `Hi ${loan.borrowerName}, friendly reminder that \"${loan.toolName}\" was due back on ${loan.dueDate} (${loan.daysOverdue} day(s) overdue). Please coordinate return with your neighbor.`;\n\n  // Structured mock reminder delivery log (minimal fields only)\n  console.log(JSON.stringify({\n    level: 'info',\n    service: 'lendloop-n8n',\n    workflow: '02-overdue-reminders',\n    channel,\n    idempotencyKey: loan.idempotencyKey,\n    loanId: loan.loanId,\n    borrowerEmail: loan.borrowerEmail,\n    daysOverdue: loan.daysOverdue,\n    message: reminderText\n  }));\n\n  const writebackPayload = {\n    idempotencyKey: loan.idempotencyKey,\n    loanId: loan.loanId,\n    channel,\n    status: 'sent',\n    summary: `Overdue reminder sent (${loan.daysOverdue}d overdue)`,\n    workflowExecutionId: String($execution.id || 'scheduled')\n  };\n\n  const rawBody = JSON.stringify(writebackPayload);\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = crypto\n    .createHmac('sha256', secret)\n    .update(`${timestamp}.${rawBody}`)\n    .digest('hex');\n\n  return {\n    json: {\n      loanId: loan.loanId,\n      idempotencyKey: loan.idempotencyKey,\n      callbackUrl: `${siteUrl}/api/n8n/reminder-status`,\n      callbackBody: rawBody,\n      callbackTimestamp: timestamp,\n      callbackSignature: signature\n    }\n  };\n});"
+        "jsCode": "const crypto = require('crypto');\nconst response = $input.first().json;\nconst loans = Array.isArray(response.loans) ? response.loans : [];\n\nif (loans.length === 0) {\n  return [];\n}\n\nconst secret = $env.LENDLOOP_HMAC_SECRET;\nconst siteUrl = $env.CONVEX_SITE_URL;\nconst externalUrl = ($env.NOTIFICATION_WEBHOOK_URL || '').trim();\nconst hasExternalWebhook = Boolean(externalUrl);\nconst channel = hasExternalWebhook ? 'webhook' : 'mock_log';\n\nreturn loans.map((loan) => {\n  const reminderText = `Hi ${loan.borrowerName}, friendly reminder that \"${loan.toolName}\" was due back on ${loan.dueDate} (${loan.daysOverdue} day(s) overdue). Please coordinate return with your neighbor.`;\n\n  if (!hasExternalWebhook) {\n    console.log(JSON.stringify({\n      level: 'info',\n      service: 'lendloop-n8n',\n      workflow: '02-overdue-reminders',\n      channel: 'mock_log',\n      idempotencyKey: loan.idempotencyKey,\n      loanId: loan.loanId,\n      borrowerEmail: loan.borrowerEmail,\n      daysOverdue: loan.daysOverdue,\n      message: reminderText\n    }));\n  }\n\n  const writebackPayload = {\n    idempotencyKey: loan.idempotencyKey,\n    loanId: loan.loanId,\n    channel,\n    status: 'sent',\n    summary: `Overdue reminder sent (${loan.daysOverdue}d overdue)`,\n    workflowExecutionId: String($execution.id || 'scheduled')\n  };\n\n  const rawBody = JSON.stringify(writebackPayload);\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = crypto\n    .createHmac('sha256', secret)\n    .update(`${timestamp}.${rawBody}`)\n    .digest('hex');\n\n  return {\n    json: {\n      loanId: loan.loanId,\n      idempotencyKey: loan.idempotencyKey,\n      hasExternalWebhook,\n      externalWebhookUrl: externalUrl,\n      reminderPayload: {\n        text: reminderText,\n        borrowerEmail: loan.borrowerEmail,\n        toolName: loan.toolName,\n        dueDate: loan.dueDate,\n        daysOverdue: loan.daysOverdue\n      },\n      callbackUrl: `${siteUrl}/api/n8n/reminder-status`,\n      callbackBody: rawBody,\n      callbackTimestamp: timestamp,\n      callbackSignature: signature\n    }\n  };\n});"
       },
       "id": "node-dispatch-reminders",
-      "name": "Send Reminders & Sign Idempotent Write-Back",
+      "name": "Prepare Reminders & Sign Idempotent Write-Back",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [920, 300]
+      "position": [840, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-reminder-ext-webhook",
+              "leftValue": "={{ $json.hasExternalWebhook }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-reminder-webhook",
+      "name": "External Notification Webhook Set?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1080, 300]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ $json.callbackUrl }}",
+        "url": "={{ $json.externalWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.reminderPayload) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "node-send-ext-reminder",
+      "name": "Send External Reminder Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 200],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Prepare Reminders & Sign Idempotent Write-Back').item.json.callbackUrl }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -81,17 +132,17 @@
             },
             {
               "name": "X-LendLoop-Timestamp",
-              "value": "={{ $json.callbackTimestamp }}"
+              "value": "={{ $('Prepare Reminders & Sign Idempotent Write-Back').item.json.callbackTimestamp }}"
             },
             {
               "name": "X-LendLoop-Signature",
-              "value": "={{ $json.callbackSignature }}"
+              "value": "={{ $('Prepare Reminders & Sign Idempotent Write-Back').item.json.callbackSignature }}"
             }
           ]
         },
         "sendBody": true,
         "specifyBody": "string",
-        "body": "={{ $json.callbackBody }}",
+        "body": "={{ $('Prepare Reminders & Sign Idempotent Write-Back').item.json.callbackBody }}",
         "options": {
           "timeout": 10000
         }
@@ -100,7 +151,7 @@
       "name": "Write Reminder Status Back to Convex",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1180, 300],
+      "position": [1560, 300],
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000
@@ -133,14 +184,43 @@
       "main": [
         [
           {
-            "node": "Send Reminders & Sign Idempotent Write-Back",
+            "node": "Prepare Reminders & Sign Idempotent Write-Back",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Send Reminders & Sign Idempotent Write-Back": {
+    "Prepare Reminders & Sign Idempotent Write-Back": {
+      "main": [
+        [
+          {
+            "node": "External Notification Webhook Set?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "External Notification Webhook Set?": {
+      "main": [
+        [
+          {
+            "node": "Send External Reminder Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write Reminder Status Back to Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send External Reminder Webhook": {
       "main": [
         [
           {
@@ -160,7 +240,7 @@
     "saveDataSuccessExecution": "all",
     "errorWorkflow": "LendLoop — 03 Error Handler"
   },
-  "versionId": "1.0.0",
+  "versionId": "1.0.1",
   "meta": {
     "notes": "Idempotent daily overdue reminder pipeline. Duplicate retries share deterministic key overdue:<loanId>:<YYYY-MM-DD>."
   }

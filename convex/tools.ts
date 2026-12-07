@@ -240,6 +240,16 @@ export const adminRemoveTool = mutation({
       updatedAt: now,
     });
 
+    const pendingLoans = await ctx.db
+      .query("loans")
+      .withIndex("by_tool_status", (q) =>
+        q.eq("toolId", tool._id).eq("status", "pending")
+      )
+      .collect();
+    for (const loan of pendingLoans) {
+      await ctx.db.patch(loan._id, { status: "declined", updatedAt: now });
+    }
+
     await ctx.db.insert("auditLogs", {
       actorId: admin._id,
       action: "admin_remove_tool",

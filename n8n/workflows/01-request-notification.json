@@ -14,7 +14,7 @@
       "name": "Webhook: Loan Event",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [200, 300],
+      "position": [180, 300],
       "webhookId": "lendloop-request-events"
     },
     {
@@ -25,24 +25,38 @@
       "name": "Verify HMAC & Replay Window",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [440, 300]
+      "position": [400, 300]
     },
     {
       "parameters": {
         "conditions": {
-          "boolean": [
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
             {
-              "value1": "={{ $json.authorized }}",
-              "value2": true
+              "id": "cond-authorized-true",
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
-          ]
-        }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
       },
       "id": "node-if-authorized",
       "name": "Is Signature Valid?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [680, 300]
+      "position": [620, 300]
     },
     {
       "parameters": {
@@ -56,22 +70,73 @@
       "name": "Respond 401 Unauthorized",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [920, 460]
+      "position": [860, 480]
     },
     {
       "parameters": {
-        "jsCode": "const crypto = require('crypto');\nconst d = $input.first().json;\n\nconst messages = {\n  request_created: `Hi ${d.recipientName}, ${d.counterpartyName} requested to borrow \"${d.toolName}\" (${d.startDate} to ${d.endDate}).`,\n  request_approved: `Hi ${d.recipientName}, ${d.counterpartyName} approved your borrow request for \"${d.toolName}\" (${d.startDate} to ${d.endDate}).`,\n  request_declined: `Hi ${d.recipientName}, ${d.counterpartyName} declined your borrow request for \"${d.toolName}\".`,\n  loan_returned: `Hi ${d.recipientName}, \"${d.toolName}\" has been marked as returned. Thanks for sharing on LendLoop.`\n};\n\nconst notificationText = messages[d.eventType] || `LendLoop update for \"${d.toolName}\": status is now ${d.status}.`;\nconst channel = $env.NOTIFICATION_WEBHOOK_URL ? 'webhook' : 'mock_log';\n\n// Structured mock delivery log (minimal fields only — no secrets or full user records)\nconsole.log(JSON.stringify({\n  level: 'info',\n  service: 'lendloop-n8n',\n  workflow: '01-request-notification',\n  channel,\n  eventId: d.eventId,\n  loanId: d.loanId,\n  recipientRole: d.recipientRole,\n  recipientEmail: d.recipientEmail,\n  message: notificationText\n}));\n\n// Prepare HMAC-signed idempotent write-back to Convex\nconst callbackPayload = {\n  idempotencyKey: `notify:${d.eventId}`,\n  loanId: d.loanId,\n  eventType: 'request_notification_sent',\n  channel,\n  status: 'sent',\n  summary: `${d.eventType.replace(/_/g, ' ')} notification sent to ${d.recipientRole}`,\n  workflowExecutionId: String($execution.id || 'manual')\n};\n\nconst rawBody = JSON.stringify(callbackPayload);\nconst timestamp = String(Math.floor(Date.now() / 1000));\nconst signature = crypto\n  .createHmac('sha256', $env.LENDLOOP_HMAC_SECRET)\n  .update(`${timestamp}.${rawBody}`)\n  .digest('hex');\n\nreturn [{\n  json: {\n    notificationText,\n    recipientEmail: d.recipientEmail,\n    channel,\n    hasExternalWebhook: Boolean($env.NOTIFICATION_WEBHOOK_URL),\n    callbackUrl: `${$env.CONVEX_SITE_URL}/api/n8n/automation-events`,\n    callbackBody: rawBody,\n    callbackTimestamp: timestamp,\n    callbackSignature: signature\n  }\n}];"
+        "jsCode": "const crypto = require('crypto');\nconst d = $input.first().json;\n\nconst messages = {\n  request_created: `Hi ${d.recipientName}, ${d.counterpartyName} requested to borrow \"${d.toolName}\" (${d.startDate} to ${d.endDate}).`,\n  request_approved: `Hi ${d.recipientName}, ${d.counterpartyName} approved your borrow request for \"${d.toolName}\" (${d.startDate} to ${d.endDate}).`,\n  request_declined: `Hi ${d.recipientName}, ${d.counterpartyName} declined your borrow request for \"${d.toolName}\".`,\n  loan_returned: `Hi ${d.recipientName}, \"${d.toolName}\" has been marked as returned. Thanks for sharing on LendLoop.`\n};\n\nconst notificationText = messages[d.eventType] || `LendLoop update for \"${d.toolName}\": status is now ${d.status}.`;\nconst externalUrl = ($env.NOTIFICATION_WEBHOOK_URL || '').trim();\nconst hasExternalWebhook = Boolean(externalUrl);\nconst channel = hasExternalWebhook ? 'webhook' : 'mock_log';\n\nif (!hasExternalWebhook) {\n  // Structured mock delivery log (minimal fields only — no secrets or full user records)\n  console.log(JSON.stringify({\n    level: 'info',\n    service: 'lendloop-n8n',\n    workflow: '01-request-notification',\n    channel: 'mock_log',\n    eventId: d.eventId,\n    loanId: d.loanId,\n    recipientRole: d.recipientRole,\n    recipientEmail: d.recipientEmail,\n    message: notificationText\n  }));\n}\n\nconst callbackPayload = {\n  idempotencyKey: `notify:${d.eventId}`,\n  loanId: d.loanId,\n  eventType: 'request_notification_sent',\n  channel,\n  status: 'sent',\n  summary: `${d.eventType.replace(/_/g, ' ')} notification sent to ${d.recipientRole}`,\n  workflowExecutionId: String($execution.id || 'manual')\n};\n\nconst rawBody = JSON.stringify(callbackPayload);\nconst timestamp = String(Math.floor(Date.now() / 1000));\nconst signature = crypto\n  .createHmac('sha256', $env.LENDLOOP_HMAC_SECRET)\n  .update(`${timestamp}.${rawBody}`)\n  .digest('hex');\n\nreturn [{\n  json: {\n    hasExternalWebhook,\n    externalWebhookUrl: externalUrl,\n    notificationPayload: {\n      text: notificationText,\n      recipientEmail: d.recipientEmail,\n      recipientRole: d.recipientRole,\n      toolName: d.toolName,\n      eventType: d.eventType\n    },\n    callbackUrl: `${$env.CONVEX_SITE_URL}/api/n8n/automation-events`,\n    callbackBody: rawBody,\n    callbackTimestamp: timestamp,\n    callbackSignature: signature\n  }\n}];"
       },
       "id": "node-dispatch-and-sign",
       "name": "Build Notification & Sign Write-Back",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [920, 220]
+      "position": [860, 220]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-ext-webhook",
+              "leftValue": "={{ $json.hasExternalWebhook }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-ext-webhook",
+      "name": "External Notification Webhook Set?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1100, 220]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ $json.callbackUrl }}",
+        "url": "={{ $json.externalWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.notificationPayload) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "node-send-ext-notification",
+      "name": "Send External Notification Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 120],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Build Notification & Sign Write-Back').item.json.callbackUrl }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -81,17 +146,17 @@
             },
             {
               "name": "X-LendLoop-Timestamp",
-              "value": "={{ $json.callbackTimestamp }}"
+              "value": "={{ $('Build Notification & Sign Write-Back').item.json.callbackTimestamp }}"
             },
             {
               "name": "X-LendLoop-Signature",
-              "value": "={{ $json.callbackSignature }}"
+              "value": "={{ $('Build Notification & Sign Write-Back').item.json.callbackSignature }}"
             }
           ]
         },
         "sendBody": true,
         "specifyBody": "string",
-        "body": "={{ $json.callbackBody }}",
+        "body": "={{ $('Build Notification & Sign Write-Back').item.json.callbackBody }}",
         "options": {
           "timeout": 10000
         }
@@ -100,7 +165,7 @@
       "name": "Write Activity Back to Convex",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1180, 220],
+      "position": [1580, 220],
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 1500
@@ -117,7 +182,7 @@
       "name": "Respond 200 OK",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [1420, 220]
+      "position": [1820, 220]
     }
   ],
   "connections": {
@@ -165,6 +230,35 @@
       "main": [
         [
           {
+            "node": "External Notification Webhook Set?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "External Notification Webhook Set?": {
+      "main": [
+        [
+          {
+            "node": "Send External Notification Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write Activity Back to Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send External Notification Webhook": {
+      "main": [
+        [
+          {
             "node": "Write Activity Back to Convex",
             "type": "main",
             "index": 0
@@ -192,8 +286,8 @@
     "saveDataSuccessExecution": "all",
     "errorWorkflow": "LendLoop — 03 Error Handler"
   },
-  "versionId": "1.0.0",
+  "versionId": "1.0.1",
   "meta": {
-    "notes": "Secrets live strictly in n8n environment variables (LENDLOOP_HMAC_SECRET, CONVEX_SITE_URL). Zero hardcoded credentials."
+    "notes": "Secrets live strictly in n8n environment variables (LENDLOOP_HMAC_SECRET, CONVEX_SITE_URL, optional NOTIFICATION_WEBHOOK_URL). Zero hardcoded credentials."
   }
 }
